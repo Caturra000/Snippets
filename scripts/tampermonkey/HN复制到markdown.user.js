@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         HN Comments to Markdown
 // @namespace    https://news.ycombinator.com/
-// @version      1.3
+// @version      1.4
 // @description  Convert Hacker News comments to flat Markdown and copy to clipboard
 // @match        https://news.ycombinator.com/item*
 // @grant        GM_setClipboard
@@ -31,11 +31,16 @@
         showToast('Copied to clipboard!');
     });
 
+    /* ── 取用户名 ── */
+    function getUserName(scope) {
+        return scope?.querySelector('a[href^="user?id="]')?.textContent?.trim() || '';
+    }
+
     /* ── 主生成逻辑 ── */
     function generateMarkdown() {
         const userMap = {};
         document.querySelectorAll('tr.athing.comtr').forEach(row => {
-            const u = row.querySelector('.comhead .hnuser')?.textContent?.trim() || '';
+            const u = getUserName(row.querySelector('.comhead'));
             if (row.id && u) userMap[row.id] = u;
         });
 
@@ -43,7 +48,7 @@
         const title = titleEl?.textContent?.trim() || '';
         const titleUrl = titleEl?.getAttribute('href') || '';
         const score = document.querySelector('.subline .score')?.textContent?.trim() || '';
-        const user = document.querySelector('.subline .hnuser')?.textContent?.trim() || '';
+        const user = getUserName(document.querySelector('.subline'));
         const postTime = document.querySelector('.subline .age a')?.textContent?.trim() || '';
 
         let md = `# ${title}\n\n`;
@@ -52,11 +57,15 @@
         if (meta.length) md += meta.join(' | ') + '\n\n';
 
         document.querySelectorAll('tr.athing.comtr').forEach(row => {
-            const userName = row.querySelector('.comhead .hnuser')?.textContent?.trim() || '';
+            const userName = getUserName(row.querySelector('.comhead'));
             const time = row.querySelector('.comhead .age a')?.textContent?.trim() || '';
             const id = row.id || '';
 
-            const parentLink = row.querySelector('.comhead a.clicky[href^="#"]');
+            // 优先抓文字为 "parent" 的链接（navs 里 root 可能排在前面）
+            let parentLink = null;
+            for (const a of row.querySelectorAll('.comhead a.clicky[href^="#"]')) {
+                if (a.textContent.trim() === 'parent') { parentLink = a; break; }
+            }
             let replyTag = '';
             if (parentLink) {
                 const parentId = parentLink.getAttribute('href').replace('#', '');
