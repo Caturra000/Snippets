@@ -1,0 +1,1032 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>未完成的解锁 · 内核互斥锁乐观自旋竞态图解</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=IBM+Plex+Mono:wght@400;500;600&family=Noto+Serif+SC:wght@400;700;900&family=Source+Serif+4:opsz,wght@8..60,400;8..60,600&display=swap" rel="stylesheet">
+<style>
+:root{
+  --paper:#e9e2d1;
+  --paper-hi:#f4eede;
+  --ink:#1b1f26;
+  --ink-2:#5d6157;
+  --blue:#2b4e7e;
+  --red:#c93b1b;
+  --amber:#d99414;
+  --green:#3d6b4c;
+  --line:rgba(43,78,126,.28);
+  --grid:rgba(43,78,126,.10);
+}
+*{margin:0;padding:0;box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{
+  background-color:var(--paper);
+  background-image:
+    repeating-linear-gradient(0deg,transparent 0 31px,var(--grid) 31px 32px),
+    repeating-linear-gradient(90deg,transparent 0 31px,var(--grid) 31px 32px);
+  color:var(--ink);
+  font-family:"Source Serif 4","Noto Serif SC",serif;
+  font-size:17px;line-height:1.8;
+  overflow-x:hidden;
+}
+body::before{
+  content:"";position:fixed;inset:0;pointer-events:none;z-index:60;opacity:.055;mix-blend-mode:multiply;
+  background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='2'/%3E%3C/filter%3E%3Crect width='160' height='160' filter='url(%23n)'/%3E%3C/svg%3E");
+}
+.wrap{max-width:1180px;margin:0 auto;padding:0 28px}
+.mono{font-family:"IBM Plex Mono",monospace}
+.kicker{
+  font-family:"Bebas Neue","IBM Plex Mono",sans-serif;
+  font-size:15px;letter-spacing:.32em;color:var(--blue);
+  display:flex;align-items:center;gap:14px;
+}
+.kicker::after{content:"";flex:1;height:1px;background:var(--line)}
+h1{
+  font-family:"Noto Serif SC",serif;font-weight:900;
+  font-size:clamp(46px,8.4vw,118px);line-height:1.02;letter-spacing:-.01em;
+  margin:18px 0 10px;
+}
+h1 .mark{
+  background:linear-gradient(transparent 58%,rgba(217,148,20,.55) 58%);
+  padding:0 .06em;
+}
+h2{
+  font-family:"Noto Serif SC",serif;font-weight:900;
+  font-size:clamp(28px,4.4vw,52px);line-height:1.15;letter-spacing:-.01em;
+}
+h3{font-family:"Noto Serif SC",serif;font-weight:700;font-size:21px;line-height:1.4}
+p{max-width:64ch}
+.lede{font-size:19px;color:#2e333b;max-width:60ch}
+a{color:var(--blue);text-underline-offset:3px}
+
+/* ---------- HERO ---------- */
+.hero{padding:56px 0 26px;position:relative}
+.hero-grid{display:grid;grid-template-columns:minmax(0,1.55fr) minmax(280px,.95fr);gap:40px;align-items:end}
+.tblock{border:1.5px solid var(--ink);background:var(--paper-hi);box-shadow:8px 8px 0 rgba(43,78,126,.14)}
+.tblock .tb-head{
+  background:var(--ink);color:var(--paper-hi);
+  font-family:"Bebas Neue","IBM Plex Mono",sans-serif;letter-spacing:.24em;font-size:12px;
+  padding:7px 12px;display:flex;justify-content:space-between;
+}
+.tblock dl{display:grid;grid-template-columns:auto 1fr}
+.tblock dt,.tblock dd{
+  font-family:"IBM Plex Mono",monospace;font-size:12px;padding:8px 12px;border-top:1px solid var(--line);
+}
+.tblock dt{color:var(--blue);letter-spacing:.12em;border-right:1px solid var(--line);white-space:nowrap}
+.hero-foot{
+  margin-top:34px;padding-top:14px;border-top:1px solid var(--line);
+  display:flex;flex-wrap:wrap;gap:26px;font-family:"IBM Plex Mono",monospace;font-size:12px;color:var(--ink-2)
+}
+.hero-foot b{color:var(--ink);font-weight:600}
+.ghost-latin{
+  position:absolute;right:-2%;top:26px;font-family:"Bebas Neue",sans-serif;
+  font-size:clamp(90px,17vw,240px);line-height:.82;color:rgba(43,78,126,.085);
+  letter-spacing:.01em;pointer-events:none;user-select:none;z-index:-1;text-align:right;
+}
+
+/* ---------- SECTIONS ---------- */
+section{padding:96px 0 0}
+.sec-head{display:grid;grid-template-columns:96px minmax(0,1fr);gap:20px;align-items:start;margin-bottom:34px}
+.sec-num{
+  font-family:"Bebas Neue",sans-serif;font-size:76px;line-height:.8;color:var(--red);
+  border-top:3px solid var(--red);padding-top:8px;
+}
+.sec-head .lede{margin-top:14px}
+
+/* reveal */
+.reveal{opacity:0;transform:translateY(24px);transition:opacity .75s ease,transform .75s cubic-bezier(.2,.7,.2,1)}
+.reveal.in{opacity:1;transform:none}
+
+/* ---------- SEC 01 : code + annotations ---------- */
+.s01{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(280px,.85fr);gap:26px;align-items:start}
+.code-card{
+  border:1.5px solid var(--ink);background:var(--paper-hi);position:relative;
+  box-shadow:10px 10px 0 rgba(43,78,126,.13);
+}
+.code-card .cc-head{
+  display:flex;justify-content:space-between;align-items:center;
+  background:var(--ink);color:var(--paper-hi);padding:8px 14px;
+  font-family:"IBM Plex Mono",monospace;font-size:11.5px;letter-spacing:.14em;
+}
+.listing{padding:18px 6px 20px;font-family:"IBM Plex Mono",monospace;font-size:14px;line-height:2.15}
+.anno{
+  display:grid;grid-template-columns:44px 26px 1fr;align-items:baseline;
+  padding:2px 12px 2px 0;cursor:pointer;border-left:3px solid transparent;transition:background .22s,border-color .22s;
+}
+.anno .ln{color:#9aa093;text-align:right;font-size:12px;user-select:none}
+.anno .mk{color:var(--amber);font-size:12px}
+.anno .src{white-space:pre-wrap}
+.anno:hover,.anno.sel{background:rgba(217,148,20,.18);border-left-color:var(--amber)}
+.note-card{border:1.5px solid var(--blue);background:rgba(43,78,126,.06);padding:20px 20px 22px;position:relative}
+.note-card::before{
+  content:"NOTE";position:absolute;top:-11px;left:16px;background:var(--blue);color:var(--paper-hi);
+  font-family:"Bebas Neue","IBM Plex Mono",sans-serif;font-size:12px;letter-spacing:.3em;padding:2px 10px 1px;
+}
+.note-tag{font-family:"IBM Plex Mono",monospace;font-size:11px;letter-spacing:.18em;color:var(--red);margin-bottom:8px}
+.note-body{font-size:15.5px;line-height:1.85}
+.struct-mini{
+  margin-top:26px;border:1.5px solid var(--ink);background:var(--paper-hi);padding:0;
+}
+.struct-mini .sm-head{
+  font-family:"IBM Plex Mono",monospace;font-size:11px;letter-spacing:.2em;
+  padding:7px 12px;border-bottom:1px dashed var(--line);color:var(--ink-2);
+}
+.struct-mini .sm-body{padding:14px 16px;font-family:"IBM Plex Mono",monospace;font-size:13px;line-height:2}
+.struct-mini .brace{color:var(--blue)}
+.struct-mini .hot-f{background:rgba(201,59,27,.14);outline:1px dashed var(--red);padding:1px 5px}
+.sm-note{
+  padding:12px 16px 16px;font-size:13.5px;line-height:1.7;color:#3a3f47;
+  border-top:1px dashed var(--line);
+}
+.sm-note b{color:var(--red)}
+
+/* ---------- SEC 02 : mutex widget ---------- */
+.mx{display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:26px;align-items:start}
+.mx-panel{border:1.5px solid var(--ink);background:var(--paper-hi);box-shadow:10px 10px 0 rgba(43,78,126,.13)}
+.mx-state{display:grid;grid-template-columns:repeat(3,1fr);border-bottom:1px solid var(--line)}
+.mx-cell{padding:16px 18px;border-right:1px solid var(--line)}
+.mx-cell:last-child{border-right:none}
+.mx-cell .lab{font-family:"IBM Plex Mono",monospace;font-size:10.5px;letter-spacing:.22em;color:var(--ink-2)}
+.mx-cell .val{font-family:"Bebas Neue","IBM Plex Mono",sans-serif;font-size:46px;line-height:1.05}
+.mx-cell .val small{font-family:"IBM Plex Mono",monospace;font-size:11px;letter-spacing:.14em;color:var(--ink-2);display:block}
+.val.flash{animation:pop .5s ease}
+@keyframes pop{0%{transform:scale(1)}35%{transform:scale(1.16);color:var(--red)}100%{transform:scale(1)}}
+.mx-actions{display:flex;flex-wrap:wrap;gap:10px;padding:16px 18px;border-bottom:1px solid var(--line)}
+.btn{
+  font-family:"IBM Plex Mono",monospace;font-size:12px;letter-spacing:.12em;
+  padding:11px 16px;border:1.5px solid var(--ink);background:var(--paper);color:var(--ink);
+  cursor:pointer;transition:letter-spacing .28s ease,background .22s,color .22s,transform .12s;
+}
+.btn:hover{letter-spacing:.22em;background:var(--ink);color:var(--paper-hi)}
+.btn:active{transform:translateY(1px)}
+.btn.alert{border-color:var(--red);color:var(--red)}
+.btn.alert:hover{background:var(--red);color:var(--paper-hi)}
+.mx-code{display:grid;grid-template-columns:1fr 1fr;gap:0}
+.mx-c{padding:16px 18px 18px;border-right:1px solid var(--line);border-top:1px solid var(--line)}
+.mx-c:nth-child(2n){border-right:none}
+.mx-c h4{
+  font-family:"IBM Plex Mono",monospace;font-size:11px;letter-spacing:.2em;color:var(--blue);
+  margin-bottom:10px;display:flex;justify-content:space-between;align-items:center;gap:8px;
+}
+.mx-c h4 .path{color:var(--ink-2);letter-spacing:.1em;font-size:10px}
+.mx-c pre{font-family:"IBM Plex Mono",monospace;font-size:12.2px;line-height:1.95;white-space:pre-wrap}
+.pl{display:block;padding:1px 8px;border-left:2px solid transparent}
+.pl.hot{background:rgba(217,148,20,.28);border-left-color:var(--amber)}
+.mx-c.danger{position:relative;background:rgba(201,59,27,.05)}
+.mx-c.danger h4{color:var(--red)}
+.mx-c.danger .flag{
+  font-family:"IBM Plex Mono",monospace;font-size:10px;letter-spacing:.14em;color:var(--paper-hi);
+  background:var(--red);padding:2px 8px;display:inline-block;margin-bottom:8px;
+}
+.pl.hot.bad{background:rgba(201,59,27,.3);border-left-color:var(--red)}
+.window-brk{
+  display:flex;align-items:center;gap:8px;color:var(--red);
+  font-family:"IBM Plex Mono",monospace;font-size:10.5px;letter-spacing:.12em;margin:6px 0;
+}
+.window-brk::before,.window-brk::after{content:"";flex:1;height:1px;background:var(--red);opacity:.55}
+.mx-side .mx-note{
+  border:1.5px solid var(--amber);background:rgba(217,148,20,.12);padding:18px;font-size:15px;line-height:1.8;min-height:170px;
+}
+.mx-side .spin-info{margin-top:20px;border-left:3px solid var(--blue);padding:4px 0 4px 16px;font-size:14.5px;line-height:1.8}
+.spin-info .chips{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
+.chip{
+  font-family:"IBM Plex Mono",monospace;font-size:10.5px;letter-spacing:.12em;
+  border:1px solid var(--line);padding:5px 9px;background:var(--paper-hi);color:var(--ink-2)
+}
+.chip.red{border-color:var(--red);color:var(--red)}
+.chip.blue{border-color:var(--blue);color:var(--blue)}
+#spinFlag{
+  display:inline-block;margin-top:12px;font-family:"IBM Plex Mono",monospace;font-size:11px;
+  letter-spacing:.18em;color:var(--amber);border:1px dashed var(--amber);padding:5px 10px;opacity:0;transition:opacity .3s
+}
+#spinFlag.on{opacity:1;animation:blink 1.1s infinite}
+@keyframes blink{0%,100%{opacity:1}50%{opacity:.32}}
+
+/* ---------- SEC 03 : timeline ---------- */
+.tl-controls{
+  display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:18px;
+  border:1.5px solid var(--ink);background:var(--paper-hi);padding:12px 14px;
+}
+.tl-controls .hint{
+  margin-left:auto;font-family:"IBM Plex Mono",monospace;font-size:11px;letter-spacing:.12em;color:var(--ink-2)
+}
+.stage{
+  display:grid;grid-template-columns:minmax(0,1fr) 318px;gap:22px;align-items:start;
+  transition:filter .3s;
+}
+.lane{
+  border:1.5px solid var(--line);background:var(--paper-hi);padding:13px 15px 15px;position:relative;overflow:hidden;
+  transition:border-color .3s,box-shadow .3s;
+}
+.lane + .lane{margin-top:15px}
+.lane::before{
+  content:"";position:absolute;left:0;top:0;bottom:0;width:4px;background:var(--line);transition:background .3s;
+}
+.lane.a::before{background:var(--blue)}
+.lane.b::before{background:var(--amber)}
+.lane.c::before{background:var(--green)}
+.lane.alert-lane{border-color:var(--red);box-shadow:6px 6px 0 rgba(201,59,27,.16)}
+.lane.alert-lane::before{background:var(--red)}
+.lane-head{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:9px}
+.lane-cpu{
+  font-family:"Bebas Neue","IBM Plex Mono",sans-serif;letter-spacing:.22em;font-size:13px;
+  background:var(--ink);color:var(--paper-hi);padding:3px 10px 2px;
+}
+.lane-name{font-family:"IBM Plex Mono",monospace;font-size:11.5px;letter-spacing:.14em;color:var(--ink-2)}
+.lane-code{font-family:"IBM Plex Mono",monospace;font-size:13px;line-height:2.05}
+.lane-code .cl{
+  display:grid;grid-template-columns:34px 1fr;gap:10px;padding:0 8px;border-left:2px solid transparent;white-space:pre-wrap;
+  transition:background .3s,opacity .3s;
+}
+.lane-code .cl .ln{color:#a2a798;text-align:right;font-size:11px}
+.lane-code .cl.active{background:rgba(217,148,20,.25);border-left-color:var(--amber)}
+.lane-code .cl.done{opacity:.5}
+.lane-code .cl.skip{opacity:.34;font-style:italic}
+.lane.stuck .lane-code .cl.active{border-left-color:var(--red);animation:blink 1.7s infinite}
+.lane-state{
+  margin-top:11px;display:inline-block;
+  font-family:"IBM Plex Mono",monospace;font-size:11px;letter-spacing:.12em;
+  padding:6px 11px;border:1px solid var(--line);background:var(--paper);color:var(--ink-2);
+}
+.lane-state.run{border-color:var(--blue);color:var(--blue);background:rgba(43,78,126,.09)}
+.lane-state.spin{border-color:var(--amber);color:#96650c;background:rgba(217,148,20,.16);animation:pulse 1.2s infinite}
+.lane-state.sleep{border-style:dashed}
+.lane-state.boom{border-color:var(--red);color:var(--paper-hi);background:var(--red);animation:pulse .8s infinite}
+@keyframes pulse{0%,100%{opacity:1}50%{opacity:.55}}
+.side-col{position:sticky;top:18px;display:flex;flex-direction:column;gap:16px}
+.mem{
+  border:1.5px solid var(--ink);background:var(--paper-hi);position:relative;overflow:hidden;
+  transition:background .35s,border-color .35s,transform .35s;
+}
+.mem .mem-tag{
+  font-family:"IBM Plex Mono",monospace;font-size:10.5px;letter-spacing:.22em;
+  background:var(--ink);color:var(--paper-hi);padding:7px 12px;display:flex;justify-content:space-between
+}
+.mem .mem-body{padding:6px 0}
+.field{
+  display:flex;justify-content:space-between;align-items:baseline;gap:10px;
+  padding:9px 14px;border-bottom:1px dashed var(--line);
+  font-family:"IBM Plex Mono",monospace;font-size:12px;
+}
+.field:last-child{border-bottom:none}
+.field span{color:var(--ink-2);letter-spacing:.08em}
+.field b{font-size:15px;font-weight:600}
+.field b.chg{animation:pop .5s ease}
+.mem-stamp{
+  position:absolute;inset:auto 0 0 0;top:34px;display:flex;align-items:center;justify-content:center;
+  font-family:"Bebas Neue","IBM Plex Mono",sans-serif;font-size:40px;letter-spacing:.35em;
+  color:var(--red);opacity:0;transform:rotate(-14deg) scale(.8);transition:.35s;pointer-events:none;
+}
+.mem.is-freed{border-color:var(--red);background:rgba(201,59,27,.1)}
+.mem.is-freed .mem-stamp{opacity:.85;transform:rotate(-14deg) scale(1)}
+.mem.is-freed .mem-body{opacity:.42}
+.mem.is-reused{border-color:var(--red);background:rgba(201,59,27,.16);animation:shake .5s ease}
+.mem.is-reused .mem-stamp{opacity:.9;transform:rotate(-14deg) scale(1)}
+.mem.is-reused .mem-body{opacity:.4}
+@keyframes shake{0%,100%{transform:translateX(0)}20%{transform:translateX(-7px)}40%{transform:translateX(7px)}60%{transform:translateX(-5px)}80%{transform:translateX(5px)}}
+.mem-hint{font-family:"IBM Plex Mono",monospace;font-size:10.5px;letter-spacing:.1em;color:var(--ink-2);padding:0 2px}
+.alarm{
+  border:1.5px solid var(--red);background:var(--red);color:#fdf3ea;
+  padding:13px 15px;font-family:"IBM Plex Mono",monospace;font-size:12px;letter-spacing:.1em;line-height:1.7;
+  opacity:0;transform:translateY(8px);transition:.35s;
+}
+.alarm.on{opacity:1;transform:none;animation:alarmBlink 1.3s infinite}
+@keyframes alarmBlink{0%,100%{box-shadow:0 0 0 0 rgba(201,59,27,.55)}55%{box-shadow:0 0 0 12px rgba(201,59,27,0)}}
+.narr{
+  margin-top:20px;border:1.5px solid var(--ink);border-left:8px solid var(--red);
+  background:var(--paper-hi);padding:22px 26px;
+}
+.narr .n-step{font-family:"IBM Plex Mono",monospace;font-size:11px;letter-spacing:.3em;color:var(--red);margin-bottom:8px}
+.narr p{margin-top:10px;font-size:16.5px;line-height:1.85;max-width:none}
+.tl-bar{margin-top:22px;padding:0 6px}
+.tl-track{position:relative;height:3px;background:rgba(43,78,126,.22);margin:34px 0 8px}
+.tl-fill{position:absolute;left:0;top:0;height:100%;background:var(--red);width:0;transition:width .45s cubic-bezier(.2,.7,.2,1)}
+.tick{
+  position:absolute;top:50%;transform:translate(-50%,-50%);
+  width:26px;height:26px;border-radius:50%;border:1.5px solid var(--blue);background:var(--paper);
+  font-family:"IBM Plex Mono",monospace;font-size:10px;color:var(--blue);cursor:pointer;
+  transition:background .25s,color .25s,transform .2s;
+}
+.tick:hover{transform:translate(-50%,-50%) scale(1.18)}
+.tick.on{background:var(--red);border-color:var(--red);color:var(--paper-hi)}
+.tick.cur{transform:translate(-50%,-50%) scale(1.32);box-shadow:0 0 0 5px rgba(201,59,27,.22)}
+.tl-labels{display:flex;justify-content:space-between;font-family:"IBM Plex Mono",monospace;font-size:10px;letter-spacing:.16em;color:var(--ink-2)}
+
+/* ---------- SEC 04 : conclusion ---------- */
+.quote{
+  border-top:3px solid var(--ink);border-bottom:3px solid var(--ink);
+  padding:38px 0 34px;margin:12px 0 40px;position:relative;
+}
+.quote::before{
+  content:"\201C";position:absolute;top:-18px;left:-6px;
+  font-family:"Noto Serif SC",serif;font-size:150px;color:var(--red);line-height:1;opacity:.28;
+}
+.quote blockquote{
+  font-family:"Noto Serif SC",serif;font-weight:700;
+  font-size:clamp(21px,3vw,33px);line-height:1.62;max-width:24ch;max-width:34ch;
+}
+.quote .attr{margin-top:20px;font-family:"IBM Plex Mono",monospace;font-size:12px;letter-spacing:.22em;color:var(--ink-2)}
+.rules{display:grid;grid-template-columns:repeat(3,1fr);gap:18px;margin:34px 0 10px}
+.rule{border:1.5px solid var(--ink);background:var(--paper-hi);padding:22px 20px 24px;position:relative}
+.rule .rn{
+  font-family:"Bebas Neue",sans-serif;font-size:40px;line-height:1;color:var(--red);
+  border-bottom:2px solid var(--red);display:inline-block;padding-bottom:2px;margin-bottom:12px;
+}
+.rule h3{font-size:18px;margin-bottom:10px}
+.rule p{font-size:14.5px;line-height:1.8;color:#33383f}
+.fix-grid{display:grid;grid-template-columns:1fr 1fr;gap:22px;margin-top:26px}
+.fix{border:1.5px solid var(--green);background:rgba(61,107,76,.07)}
+.fix .fx-head{
+  font-family:"IBM Plex Mono",monospace;font-size:11px;letter-spacing:.22em;color:var(--green);
+  padding:10px 16px;border-bottom:1px solid rgba(61,107,76,.35);
+}
+.fix pre{padding:16px 18px 20px;font-family:"IBM Plex Mono",monospace;font-size:12.6px;line-height:2;white-space:pre-wrap}
+.fix .cmt{color:var(--green)}
+.bad-code{border:1.5px solid var(--red);background:rgba(201,59,27,.06);margin-top:26px}
+.bad-code .fx-head{color:var(--red);border-bottom-color:rgba(201,59,27,.35);font-family:"IBM Plex Mono",monospace;font-size:11px;letter-spacing:.22em;padding:10px 16px}
+.bad-code pre{padding:16px 18px 20px;font-family:"IBM Plex Mono",monospace;font-size:12.6px;line-height:2;white-space:pre-wrap}
+.strike{color:var(--red);text-decoration:line-through}
+footer{
+  margin-top:110px;border-top:1.5px solid var(--ink);padding:26px 0 60px;
+  font-family:"IBM Plex Mono",monospace;font-size:11.5px;letter-spacing:.12em;color:var(--ink-2);
+  display:flex;flex-wrap:wrap;gap:18px 34px;justify-content:space-between;
+}
+footer a{color:var(--ink-2)}
+
+@media (max-width:980px){
+  .hero-grid,.s01,.mx,.stage,.fix-grid,.rules{grid-template-columns:1fr}
+  .ghost-latin{display:none}
+  .side-col{position:static}
+  .mx-code{grid-template-columns:1fr}
+  .mx-c{border-right:none}
+}
+@media (max-width:620px){
+  .wrap{padding:0 16px}
+  body{font-size:16px}
+  .sec-head{grid-template-columns:56px 1fr}
+  .sec-num{font-size:48px}
+  .lane-code{font-size:11.4px}
+  .listing{font-size:12.2px}
+}
+@media (prefers-reduced-motion:reduce){
+  *{animation:none!important;transition:none!important}
+  .reveal{opacity:1;transform:none}
+}
+</style>
+</head>
+<body>
+
+<!-- ================= HERO ================= -->
+<header class="hero wrap">
+  <div class="ghost-latin">UNFINISHED<br>UNLOCK</div>
+  <div class="kicker">KERNEL MUTEX · OPTIMISTIC SPINNING · USE-AFTER-FREE</div>
+  <div class="hero-grid">
+    <div>
+      <h1>看起来安全的代码，<br>和<span class="mark">未完成的解锁</span></h1>
+      <p class="lede">一段再普通不过的引用计数代码：加锁、减到零、解锁、释放。每一步都写对了，组合起来却是未定义行为。下面用一条可播放的三线程时间线，把这场竞态一帧一帧演出来。</p>
+    </div>
+    <div class="tblock">
+      <div class="tb-head"><span>DEFECT CARD</span><span>NO. 575477</span></div>
+      <dl>
+        <dt>组件</dt><dd>kernel / mutex（乐观自旋）</dd>
+        <dt>现象</dt><dd>use-after-free · 释放后写入</dd>
+        <dt>报告</dt><dd>pipe 子系统 oops（2013）</dd>
+        <dt>定位</dt><dd>Linus Torvalds</dd>
+        <dt>触发</dt><dd>极罕见 · 双 CPU 交错</dd>
+        <dt>根因</dt><dd>锁无法保护“锁自己”</dd>
+      </dl>
+    </div>
+  </div>
+  <div class="hero-foot">
+    <span><b>阅读方式</b> 点击代码行看注解</span>
+    <span><b>实验台</b> 亲手触发快速/慢速路径</span>
+    <span><b>主菜</b> 时间线支持 播放 / 单步 / 拖动</span>
+  </div>
+</header>
+
+<!-- ================= 01 ================= -->
+<section class="wrap reveal" id="sec01">
+  <div class="sec-head">
+    <div class="sec-num">01</div>
+    <div>
+      <h2>这段代码看起来无懈可击</h2>
+      <p class="lede">结构体 <code class="mono">s</code> 里嵌着一把互斥锁，保护同一个结构体里的 <code class="mono">refcount</code>。谁把引用减到 0，谁负责释放——而且释放放在解锁之后，不占着锁做重量级操作。挑不出毛病？先点点每一行。</p>
+    </div>
+  </div>
+
+  <div class="s01">
+    <div class="code-card">
+      <div class="cc-head"><span>free.c — 引用归还路径</span><span>点击行查看注解</span></div>
+      <div class="listing" id="listing">
+        <div class="anno" data-tag="MUTEX_LOCK" data-note="临界区开始。它保护的是对 refcount 的“读-改-写”：防止两个线程同时递减、或者一个线程在别人递减途中读到中间值。">
+          <span class="ln">1</span><span class="mk">▸</span><span class="src">mutex_lock(&amp;s-&gt;lock);</span>
+        </div>
+        <div class="anno" data-tag="REFCOUNT" data-note="整个故事的核心变量。2 → 1 → 0：只有把计数减到 0 的那个线程才是“最后一个引用持有者”。锁保证了这个判断不会被并发破坏——至少看起来是这样。">
+          <span class="ln">2</span><span class="mk">▸</span><span class="src">if (--s-&gt;refcount == 0)</span>
+        </div>
+        <div class="anno" data-tag="DEFER" data-note="不在持锁时释放，而是记个标志，解锁之后再动手。很合理的优化——但它把“释放”推到了锁的保护范围之外，也推到了 mutex_unlock() 的语义边界之外。">
+          <span class="ln">3</span><span class="mk">▸</span><span class="src">    free = 1;</span>
+        </div>
+        <div class="anno" data-tag="MUTEX_UNLOCK" data-note="问题就藏在这一行的“内部”。mutex_unlock() 并不是一个瞬间完成的原子动作：当有等待者时，它要走慢速路径，内部做好几步才结束。别的线程可能在这几步之间就‘抢’到锁。">
+          <span class="ln">4</span><span class="mk">▸</span><span class="src">mutex_unlock(&amp;s-&gt;lock);</span>
+        </div>
+        <div class="anno" data-tag="FREE" data-note="释放整个结构体——包括嵌在里面的那把互斥锁本身。锁和它保护的数据一起消失了。记住这一点，结论一节会用到。">
+          <span class="ln">5</span><span class="mk">▸</span><span class="src">if (free)</span>
+        </div>
+        <div class="anno" data-tag="KFREE" data-note="kfree(s) 之后，任何仍在触碰 s->lock 内部字段的代码都是 use-after-free。谁能想到 mutex_unlock() 会是那个‘仍在触碰’的人？">
+          <span class="ln">6</span><span class="mk">▸</span><span class="src">    kfree(s);</span>
+        </div>
+      </div>
+    </div>
+
+    <div>
+      <div class="note-card">
+        <div class="note-tag" id="noteTag">START HERE</div>
+        <div class="note-body" id="noteText">把鼠标移到（或点一下）左侧任意一行代码，看看它在这场事故里扮演什么角色。六行代码，六个“看起来都很对”的决定。</div>
+      </div>
+      <div class="struct-mini">
+        <div class="sm-head">struct s — 对象布局</div>
+        <div class="sm-body">
+<span class="brace">struct</span> s {
+    <span class="hot-f">struct mutex lock;</span>
+    <span class="hot-f">int refcount;</span>
+    ...
+};
+        </div>
+        <div class="sm-note">锁和它保护的 refcount <b>在同一个结构体里</b>。这意味着：释放 refcount 归零的对象时，那把锁也会一起被释放——而解锁代码可能还没跑完。</div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ================= 02 ================= -->
+<section class="wrap reveal" id="sec02">
+  <div class="sec-head">
+    <div class="sec-num">02</div>
+    <div>
+      <h2>互斥锁的内部：两条快速路径，一条危险的慢速路径</h2>
+      <p class="lede">概念上 mutex 是最简单的睡眠锁：拿不到就睡，锁空了就醒。但为了性能，实现里加了“乐观自旋”。先看它的内部构造，再亲手触发四条路径。</p>
+    </div>
+  </div>
+
+  <div class="mx">
+    <div class="mx-panel">
+      <div class="mx-state">
+        <div class="mx-cell">
+          <div class="lab">LOCK.COUNT</div>
+          <div class="val" id="mxCount">1<small id="mxCountNote">空闲</small></div>
+        </div>
+        <div class="mx-cell">
+          <div class="lab">WAIT_LOCK（小自旋锁）</div>
+          <div class="val" id="mxWl" style="font-size:30px">空闲<small>保护等待队列</small></div>
+        </div>
+        <div class="mx-cell">
+          <div class="lab">持有者</div>
+          <div class="val" id="mxHold" style="font-size:30px">—<small>无人持锁</small></div>
+        </div>
+      </div>
+
+      <div class="mx-actions">
+        <button class="btn" data-sc="lock-free">mutex_lock() · 锁空闲</button>
+        <button class="btn" data-sc="lock-busy">mutex_lock() · 锁被占用</button>
+        <button class="btn" data-sc="unlock-free">mutex_unlock() · 无等待者</button>
+        <button class="btn alert" data-sc="unlock-busy">mutex_unlock() · 有等待者</button>
+        <button class="btn" id="mxReset">重置</button>
+      </div>
+
+      <div class="mx-code">
+        <div class="mx-c" id="mx1">
+          <h4>mutex_lock <span class="path">快速路径 FAST</span></h4>
+<pre><span class="pl" id="mx1p1">atomic_dec(&amp;lock-&gt;count);  /* 1 -&gt; 0 */</span><span class="pl" id="mx1p2">/* 拿到锁，立即返回 */</span></pre>
+        </div>
+        <div class="mx-c" id="mx2">
+          <h4>mutex_lock <span class="path">慢速路径 SLOW</span></h4>
+<pre><span class="pl" id="mx2p1">atomic_set(&amp;lock-&gt;count, -1);   /* 有竞争 */</span><span class="pl" id="mx2p2">if (持有者正在运行 &amp;&amp; 无自旋者)</span><span class="pl" id="mx2p3">    乐观自旋 /* 盯着 count */</span><span class="pl" id="mx2p4">else</span><span class="pl" id="mx2p5">    睡眠并挂入等待队列</span></pre>
+        </div>
+        <div class="mx-c" id="mx3">
+          <h4>mutex_unlock <span class="path">快速路径 FAST</span></h4>
+<pre><span class="pl" id="mx3p1">atomic_inc(&amp;lock-&gt;count);   /* 0 -&gt; 1 */</span><span class="pl" id="mx3p2">/* 完事：锁完整地归还了 */</span></pre>
+        </div>
+        <div class="mx-c danger" id="mx4">
+          <h4>mutex_unlock <span class="path">慢速路径 SLOW</span></h4>
+          <span class="flag">事故现场 · 第 03 节就发生在这两行之间</span>
+<pre><span class="pl" id="mx4p1">spin_lock(&amp;lock-&gt;wait_lock);</span><span class="pl bad" id="mx4p2">atomic_set(&amp;lock-&gt;count, 1);</span></pre>
+          <div class="window-brk">危险窗口 WINDOW</div>
+<pre><span class="pl" id="mx4p3">wake_up_process(第一个等待者);</span><span class="pl bad" id="mx4p4">spin_unlock(&amp;lock-&gt;wait_lock);</span></pre>
+        </div>
+      </div>
+    </div>
+
+    <div class="mx-side">
+      <div class="mx-note" id="mxNote">
+        点上面四个按钮之一，看这套内部状态机如何运转。注意 <b>count 的取值本身就是一个广播信号</b>：1 = 空闲，0 = 被持有，负数 = 被持有且有人在等。而乐观自旋的线程正是靠“盯住 count”来抢锁的。
+      </div>
+      <div class="spin-info">
+        <b>乐观自旋是什么？</b>遇到锁被占用时，线程不立刻睡眠，而是原地自旋一小会儿，赌锁马上就被释放。赌赢了就省掉“睡眠 + 唤醒”的巨大开销；而且抢到锁的线程多半是 cache-hot 的，整体吞吐反而更高。这个技巧最早在 Btrfs 的 <code class="mono">btrfs_tree_lock()</code> 里被验证（自旋 512 次再睡），后来进了 mutex 实现。
+        <div class="chips">
+          <span class="chip blue">条件 1：持有者正在 CPU 上运行</span>
+          <span class="chip blue">条件 2：没有别的线程在自旋</span>
+          <span class="chip red">时间必须很短</span>
+        </div>
+        <div id="spinFlag">SPINNER ACTIVE · 自旋者正在盯住 count</div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ================= 03 ================= -->
+<section class="wrap reveal" id="sec03">
+  <div class="sec-head">
+    <div class="sec-num">03</div>
+    <div>
+      <h2>竞态时间线：三个线程，一把锁</h2>
+      <p class="lede">线程 A 和 B 各持有一个引用（refcount = 2），都要运行第 01 节那段代码；线程 C 只是想拿锁。播放后请盯住两处：<b>count 变回 1 的那一瞬间</b>，和 <b>B 调用 kfree(s) 之后 A 的那行 spin_unlock()</b>。</p>
+    </div>
+  </div>
+
+  <div class="tl-controls">
+    <button class="btn" id="btnPrev">◀ 上一步</button>
+    <button class="btn" id="btnNext">下一步 ▶</button>
+    <button class="btn" id="btnPlay">▶ 播放</button>
+    <button class="btn" id="btnReset">↺ 重置</button>
+    <span class="hint">快捷键 ← → 单步 · 空格 播放/暂停</span>
+  </div>
+
+  <div class="stage" id="stage">
+    <div class="lanes">
+      <div class="lane a" id="laneA">
+        <div class="lane-head">
+          <span class="lane-cpu">CPU 0</span>
+          <span class="lane-name">线程 A · 先持锁者 · 最后卡在 unlock 里</span>
+        </div>
+        <div class="lane-code" id="codeA">
+          <div class="cl"><span class="ln">1</span><span>mutex_lock(&amp;s-&gt;lock);</span></div>
+          <div class="cl"><span class="ln">2</span><span>if (--s-&gt;refcount == 0)</span></div>
+          <div class="cl"><span class="ln">3</span><span>    free = 1;</span></div>
+          <div class="cl"><span class="ln">4</span><span>mutex_unlock(&amp;s-&gt;lock);</span></div>
+          <div class="cl"><span class="ln">5</span><span>if (free)</span></div>
+          <div class="cl"><span class="ln">6</span><span>    kfree(s);</span></div>
+        </div>
+        <div class="lane-state idle" id="stA">未开始</div>
+      </div>
+
+      <div class="lane b" id="laneB">
+        <div class="lane-head">
+          <span class="lane-cpu">CPU 1</span>
+          <span class="lane-name">线程 B · 乐观自旋者 · 抢到锁后释放了对象</span>
+        </div>
+        <div class="lane-code" id="codeB">
+          <div class="cl"><span class="ln">1</span><span>mutex_lock(&amp;s-&gt;lock);</span></div>
+          <div class="cl"><span class="ln">2</span><span>if (--s-&gt;refcount == 0)</span></div>
+          <div class="cl"><span class="ln">3</span><span>    free = 1;</span></div>
+          <div class="cl"><span class="ln">4</span><span>mutex_unlock(&amp;s-&gt;lock);</span></div>
+          <div class="cl"><span class="ln">5</span><span>if (free)</span></div>
+          <div class="cl"><span class="ln">6</span><span>    kfree(s);</span></div>
+        </div>
+        <div class="lane-state idle" id="stB">未开始</div>
+      </div>
+
+      <div class="lane c" id="laneC">
+        <div class="lane-head">
+          <span class="lane-cpu">CPU 2</span>
+          <span class="lane-name">线程 C · 老实睡眠的等待者 · 无辜的受害者</span>
+        </div>
+        <div class="lane-code" id="codeC">
+          <div class="cl"><span class="ln">1</span><span>mutex_lock(&amp;s-&gt;lock);</span></div>
+          <div class="cl"><span class="ln">2</span><span>/* 只是想读 s 的其他字段 */</span></div>
+        </div>
+        <div class="lane-state idle" id="stC">未开始</div>
+      </div>
+    </div>
+
+    <div class="side-col">
+      <div class="mem" id="mem">
+        <div class="mem-tag"><span>struct s</span><span>0xffff8801_7a3c2e00</span></div>
+        <div class="mem-body">
+          <div class="field"><span>s-&gt;refcount</span><b id="mRef">2</b></div>
+          <div class="field"><span>s-&gt;lock.count</span><b id="mCnt">1</b></div>
+          <div class="field"><span>s-&gt;lock.wait_lock</span><b id="mWl">空闲</b></div>
+          <div class="field"><span>互斥锁持有者</span><b id="mHold">—</b></div>
+        </div>
+        <div class="mem-stamp" id="memStamp">FREED</div>
+      </div>
+      <div class="mem-hint" id="memHint">内存状态：alive · 对象有效</div>
+      <div class="alarm" id="alarm"></div>
+    </div>
+  </div>
+
+  <div class="narr">
+    <div class="n-step" id="nStep">01 / 10</div>
+    <h3 id="nTitle">起点：一个引用计数，两个归还者</h3>
+    <p id="nDesc"></p>
+  </div>
+
+  <div class="tl-bar">
+    <div class="tl-track" id="tlTrack">
+      <div class="tl-fill" id="tlFill"></div>
+    </div>
+    <div class="tl-labels"><span>起始</span><span>竞态</span><span>释放</span><span>结论</span></div>
+  </div>
+</section>
+
+<!-- ================= 04 ================= -->
+<section class="wrap reveal" id="sec04">
+  <div class="sec-head">
+    <div class="sec-num">04</div>
+    <div>
+      <h2>结论：锁保护临界区，但不保护“锁自己”</h2>
+      <p class="lede">回看整条时间线：每一行代码都没写错，锁也确实把 refcount 的读-改-写互斥住了。错误出在模式本身——<code class="mono">mutex_unlock()</code> 的最后一步仍在访问锁所在的内存，而那段内存可能已经属于别人。</p>
+    </div>
+  </div>
+
+  <div class="quote">
+    <blockquote>换句话说，除了自旋锁和/或原子引用计数之外，用其他任何东西来保护对象内部的引用计数都是不安全的。或者，你必须把锁放在你所保护的对象<em>之外</em>（出于其他原因，你往往本来也想这样做，尤其是查找操作）。</blockquote>
+    <div class="attr">LINUS TORVALDS · LKML 2013-12-02 · LWN #575477</div>
+    <p class="lede" style="margin-top:26px">同一封邮件里他把问题说得更直白：mutex / 信号量只序列化“锁里边”的操作，<b>并不序列化“锁本身”的最后一次访问</b>。这和内核早年“别拿信号量实现 completion”的老规矩是同一件事——completion 的语义保证最后一次访问发生在等待者一侧，等待者可以在自己这边安全地释放内存；mutex 没有这种保证。</p>
+  </div>
+
+  <div class="bad-code">
+    <div class="fx-head">永远不要这样保护对象内部的引用计数</div>
+<pre><span class="strike">mutex_lock(obj-&gt;lock);</span>
+<span class="strike">dead = !--obj-&gt;refcount;</span>
+<span class="strike">mutex_unlock(obj-&gt;lock);</span>   <span class="cmt">/* 这一行还没跑完，对象就可能已经没了 */</span>
+<span class="strike">if (dead) free(obj);</span></pre>
+  </div>
+
+  <div class="fix-grid">
+    <div class="fix">
+      <div class="fx-head">修法 A · 原子引用计数</div>
+<pre><span class="cmt">/* 不需要锁来保护引用计数本身 */</span>
+if (refcount_dec_and_test(&amp;s-&gt;refcount))
+    kfree(s);
+
+<span class="cmt">/* 需要临界区时用 refcount_dec_and_lock：</span>
+<span class="cmt">   只有减到 0 的线程才拿到锁去收尾 */</span></pre>
+    </div>
+    <div class="fix">
+      <div class="fx-head">修法 B · 把锁放到对象之外</div>
+<pre>spin_lock(&amp;obj_list_lock);   <span class="cmt">/* 锁永不随对象释放 */</span>
+if (--s-&gt;refcount == 0) {
+    list_del(&amp;s-&gt;node);
+    kfree(s);
+}
+spin_unlock(&amp;obj_list_lock); <span class="cmt">/* 安全：锁在别处 */</span></pre>
+    </div>
+  </div>
+
+  <div class="rules">
+    <div class="rule">
+      <div class="rn">01</div>
+      <h3>unlock 不是一个瞬间</h3>
+      <p>有等待者的 <code class="mono">mutex_unlock()</code> 要走慢速路径：拿 wait_lock、置 count、唤醒、放 wait_lock。乐观自旋者可以在第二步和第四步之间就“拿到”锁。凡是把释放排在解锁之后的代码，都要想想这个窗口。</p>
+    </div>
+    <div class="rule">
+      <div class="rn">02</div>
+      <h3>锁与数据同生共死很危险</h3>
+      <p>锁嵌在它保护的对象里，意味着释放对象的瞬间锁也消失了。但解锁代码可能仍在写锁的内部字段——于是最后一个 <code class="mono">spin_unlock()</code> 打在已释放、甚至已被重新分配的内存上。</p>
+    </div>
+    <div class="rule">
+      <div class="rn">03</div>
+      <h3>引用计数用专用工具</h3>
+      <p>原子引用计数（<code class="mono">refcount_t</code> / <code class="mono">kref</code>）就是为“最后一个释放者”设计的，语义明确、带溢出保护。需要收尾临界区时配合 <code class="mono">refcount_dec_and_lock</code>，而不是自己用 mutex 硬凑。</p>
+    </div>
+  </div>
+</section>
+
+<footer class="wrap">
+  <span>DEFECT CARD NO. 575477 · 内核互斥锁乐观自旋竞态 · 交互式图解</span>
+  <span>参考：LWN #575477（Linus 的分析）· LWN #313682（Btrfs 与乐观自旋的起源）</span>
+</footer>
+
+<script>
+(function(){
+  "use strict";
+  var $ = function(s, r){ return (r||document).querySelector(s); };
+  var $$ = function(s, r){ return Array.prototype.slice.call((r||document).querySelectorAll(s)); };
+
+  /* ---------------- scroll reveal ---------------- */
+  var io = new IntersectionObserver(function(es){
+    es.forEach(function(e){ if(e.isIntersecting) e.target.classList.add("in"); });
+  }, {threshold:0.1});
+  $$(".reveal").forEach(function(el){ io.observe(el); });
+
+  /* ---------------- SEC 01 : annotations ---------------- */
+  var noteTag = $("#noteTag"), noteText = $("#noteText");
+  var annos = $$(".anno");
+  function pickAnno(el){
+    annos.forEach(function(a){ a.classList.remove("sel"); });
+    el.classList.add("sel");
+    noteTag.textContent = el.getAttribute("data-tag");
+    noteText.textContent = el.getAttribute("data-note");
+  }
+  annos.forEach(function(a){
+    a.addEventListener("mouseenter", function(){ pickAnno(a); });
+    a.addEventListener("click", function(){ pickAnno(a); });
+  });
+
+  /* ---------------- SEC 02 : mutex widget ---------------- */
+  var mxCount = ("#mxCount"), mxWl = $("#mxWl"), mxHold = $("#mxHold"),
+      mxNote = $("#mxNote"), spinFlag = $("#spinFlag");
+  var mxTimers = [];
+  function clearMx(){
+    mxTimers.forEach(clearTimeout); mxTimers = [];
+    $$$$(".pl").forEach(function(p){ p.classList.remove("hot"); });
+    spinFlag.classList.remove("on");
+  }
+  function later(fn, ms){ mxTimers.push(setTimeout(fn, ms)); }
+  function setCount(v, note){
+    var small = mxCount.querySelector("small");
+    mxCount.childNodes[0].nodeValue = String(v);
+    small.textContent = note;
+    mxCount.classList.remove("flash"); void mxCount.offsetWidth; mxCount.classList.add("flash");
+  }
+  function setWl(t, sub){
+    mxWl.childNodes[0].nodeValue = t;
+    mxWl.querySelector("small").textContent = sub;
+  }
+  function setHold(t, sub){
+    mxHold.childNodes[0].nodeValue = t;
+    mxHold.querySelector("small").textContent = sub;
+  }
+  function hot(id){ var e = $(id); if(e) e.classList.add("hot"); }
+
+  function runScenario(key){
+    clearMx();
+    if(key === "lock-free"){
+      setCount(1, "空闲"); setWl("空闲", "保护等待队列"); setHold("—", "无人持锁");
+      later(function(){ hot("#mx1p1"); setCount(0, "被持有"); setHold("你", "刚刚拿到锁"); }, 120);
+      later(function(){ hot("#mx1p2"); }, 700);
+      mxNote.innerHTML = "<b>快速路径加锁。</b>锁空闲时（count == 1），一次原子操作把 count 减到 0 就拿到了锁，没有跳转、没有等待。绝大多数加锁走的都是这条路——所以前 01 节的代码在 99.99% 的时间里都表现完美，这正是这类 bug 难以复现的原因。";
+    } else if(key === "lock-busy"){
+      setCount(0, "被 A 持有"); setWl("空闲", "保护等待队列"); setHold("A", "正在临界区");
+      later(function(){ hot("#mx2p1"); setCount(-1, "被持有·有等待者"); }, 120);
+      later(function(){ hot("#mx2p2"); }, 700);
+      later(function(){
+        hot("#mx2p3"); spinFlag.classList.add("on");
+        setHold("A", "仍在运行 → 允许自旋");
+      }, 1300);
+      mxNote.innerHTML = "<b>慢速路径加锁。</b>count 被设为负数，含义是“被持有，而且有人想要”。如果持有者正在 CPU 上运行、也没有别的线程在自旋，新来的线程会选择<b>乐观自旋</b>：原地盯着 count，等它变回 1 就立刻抢锁。赌赢省掉睡眠/唤醒，且抢到锁时它是 cache-hot 的——这就是 Btrfs 里验证过的吞吐优化。";
+    } else if(key === "unlock-free"){
+      setCount(0, "被持有"); setWl("空闲", "保护等待队列"); setHold("你", "临界区结束");
+      later(function(){ hot("#mx3p1"); setCount(1, "空闲"); setHold("—", "无人持锁"); }, 120);
+      later(function(){ hot("#mx3p2"); }, 700);
+      mxNote.innerHTML = "<b>快速路径解锁。</b>count 为 0（无等待者）时，加回 1 就完事。整个释放动作是原子的——<b>这条路径没有问题</b>。危险只出现在 count 为负、必须走慢速路径的时候。";
+    } else if(key === "unlock-busy"){
+      setCount(-1, "被持有·有等待者"); setWl("空闲", "保护等待队列"); setHold("A", "临界区结束");
+      later(function(){
+        hot("#mx4p1"); setWl("A 持有", "解锁真正开始");
+        mxNote.innerHTML = "慢速路径第 1 行：先拿到内部的小自旋锁 wait_lock。注意——<b>解锁此刻才刚刚开始</b>，count 还是 -1。";
+      }, 150);
+      later(function(){
+        hot("#mx4p2"); setCount(1, "看起来空闲！");
+        mxNote.innerHTML = "<b>第 2 行是事故引爆点。</b>count 被置回 1，但解锁远没有结束！此时任何乐观自旋的线程都会看到 1，跳出循环，自认为拿到了锁。可是 wait_lock 还在 A 手里，唤醒还没做，最后一行还没执行。<b>同一把锁，两个‘持有者’。</b>";
+      }, 1000);
+      later(function(){
+        hot("#mx4p3");
+        mxNote.innerHTML = "第 3 行：唤醒等待队列里的第一个睡眠者。假如此刻已经有一个自旋者凭 count=1 抢到了锁，那么被唤醒的这位和它会<b>同时认为自己持锁</b>。";
+      }, 1950);
+      later(function(){
+        hot("#mx4p4"); setWl("空闲", "wait_lock 归还");
+        mxNote.innerHTML = "第 4 行：spin_unlock(&amp;wait_lock)。<b>如果前面那个抢到锁的线程动作够快，已经把整个结构体 kfree() 掉，这行代码写入的就是已释放、甚至已重新分配的内存</b>。第 03 节就是把这个窗口一帧帧演给你看。";
+      }, 2850);
+    }
+  }
+  $$("[data-sc]").forEach(function(b){
+    b.addEventListener("click", function(){ runScenario(b.getAttribute("data-sc")); });
+  });
+  ("#mxReset").addEventListener("click", function(){
+    clearMx();
+    setCount(1, "空闲"); setWl("空闲", "保护等待队列"); setHold("—", "无人持锁");
+    mxNote.innerHTML = "点上面四个按钮之一，看这套内部状态机如何运转。注意 <b>count 的取值本身就是一个广播信号</b>：1 = 空闲，0 = 被持有，负数 = 被持有且有人在等。而乐观自旋的线程正是靠“盯住 count”来抢锁的。";
+  });
+
+  /* ---------------- SEC 03 : timeline ---------------- */
+  var steps = [
+    {
+      t: "起点：一个引用计数，两个归还者",
+      d: "struct s 的 refcount = 2：线程 A 和线程 B 各持有一个引用。它们稍后都会运行第 01 节那段代码——谁把引用减到 0，谁负责 kfree(s)。互斥锁此刻空闲（count = 1）。线程 C 也即将来凑热闹。一切看起来都很稳妥。",
+      a:{cur:0,done:[],skip:[],st:"未开始",cls:"idle"},
+      b:{cur:0,done:[],skip:[],st:"未开始",cls:"idle"},
+      c:{cur:0,done:[],skip:[],st:"未开始",cls:"idle"},
+      ref:2, cnt:1, wl:"空闲", hold:"—", mem:"alive", alarm:null, stuck:false
+    },
+    {
+      t: "A 走快速路径拿到锁",
+      d: "A 调用 mutex_lock()。锁空闲：count 由 1 直接减到 0，一次原子操作就返回，进入临界区。这就是快速路径——低开销，而且完全安全。",
+      a:{cur:1,done:[],skip:[],st:"运行中 · mutex_lock() 快速路径",cls:"run"},
+      b:{cur:0,done:[],skip:[],st:"未开始",cls:"idle"},
+      c:{cur:0,done:[],skip:[],st:"未开始",cls:"idle"},
+      ref:2, cnt:0, wl:"空闲", hold:"A", mem:"alive", alarm:null, stuck:false
+    },
+    {
+      t: "A 归还一个引用；B、C 也想拿锁",
+      d: "A 执行 --s->refcount：2 变 1，没到 0，不需要释放（free = 1 被跳过）。但此刻 B 和 C 也来调用 mutex_lock()：锁被 A 持有（count = 0），它们只能进入慢速路径。",
+      a:{cur:2,done:[1],skip:[3],st:"运行中 · 临界区",cls:"run"},
+      b:{cur:1,done:[],skip:[],st:"到达 mutex_lock() · 锁被占用",cls:"run"},
+      c:{cur:1,done:[],skip:[],st:"到达 mutex_lock() · 锁被占用",cls:"run"},
+      ref:1, cnt:0, wl:"空闲", hold:"A", mem:"alive", alarm:null, stuck:false
+    },
+    {
+      t: "B 开始乐观自旋，C 乖乖睡眠",
+      d: "慢速路径把 count 设为负数（被持有 + 有人在等）。C 选择睡眠，挂入等待队列。B 则不一样：A 还在 CPU 上运行、也没有别的自旋者——于是 B 开始乐观自旋，原地盯着 count，只要它变回 1 就立刻抢锁。这个优化平时确实能提升吞吐……但此刻它盯住的，正是一枚定时炸弹的引信。",
+      a:{cur:2,done:[1],skip:[3],st:"运行中 · 临界区（持锁）",cls:"run"},
+      b:{cur:1,done:[],skip:[],st:"乐观自旋中 · 盯着 count == 1",cls:"spin"},
+      c:{cur:1,done:[],skip:[],st:"睡眠 · 挂在等待队列",cls:"sleep"},
+      ref:1, cnt:-1, wl:"空闲", hold:"A", mem:"alive", alarm:null, stuck:false
+    },
+    {
+      t: "A 解锁 → 慢速路径，握住 wait_lock",
+      d: "A 调用 mutex_unlock()。count 是负数，解锁的快速路径失效，进入慢速路径：先拿住互斥锁内部的小自旋锁 wait_lock。注意——此刻 A 的解锁动作才刚刚开始，远未结束。接下来它还要做三件事。",
+      a:{cur:4,done:[1,2],skip:[3],st:"运行中 · mutex_unlock() 慢速路径",cls:"run"},
+      b:{cur:1,done:[],skip:[],st:"乐观自旋中 · 盯着 count == 1",cls:"spin"},
+      c:{cur:1,done:[],skip:[],st:"睡眠 · 挂在等待队列",cls:"sleep"},
+      ref:1, cnt:-1, wl:"A 持有", hold:"A", mem:"alive", alarm:null, stuck:false
+    },
+    {
+      t: "atomic_set(count, 1) —— 竞态爆发",
+      d: "慢速路径第一件事：把 count 置回 1。B 的自旋循环立刻看到 1，跳出循环——它认为自己已经持有锁！可 A 还在 mutex_unlock() 里面：wait_lock 还在它手里，wake_up_process() 还没调用，最后的 spin_unlock() 更没执行。同一把锁，出现两个“持有者”。互斥锁的承诺从这一刻起失效。",
+      a:{cur:4,done:[1,2],skip:[3],st:"卡在 mutex_unlock() 中间 · 仍持 wait_lock",cls:"run"},
+      b:{cur:2,done:[1],skip:[],st:"跳出自旋 · 以为已持有锁",cls:"run"},
+      c:{cur:1,done:[],skip:[],st:"睡眠 · 等待队列",cls:"sleep"},
+      ref:1, cnt:1, wl:"A 持有", hold:"混乱：A 与 B 都以为自己持有", mem:"alive",
+      alarm:"RACE · 竞态窗口开启 —— count 已归 1，解锁却还没做完", stuck:true
+    },
+    {
+      t: "B 进入“临界区”，引用归零",
+      d: "B 开始跑临界区：--s->refcount 由 1 减到 0，于是 B 置 free = 1。A 因为中断/被抢占，仍然卡在解锁代码的中间。两个线程同时身处本应互斥的临界区——索引计数本身还没出错，因为 A 早已读完它。",
+      a:{cur:4,done:[1,2],skip:[3],st:"被抢占 · 卡在 mutex_unlock() 中间",cls:"run"},
+      b:{cur:2,done:[1],skip:[],st:"运行中 · 临界区 · refcount 归零",cls:"run"},
+      c:{cur:1,done:[],skip:[],st:"睡眠 · 等待队列",cls:"sleep"},
+      ref:0, cnt:1, wl:"A 持有", hold:"混乱：A 与 B 都以为自己持有", mem:"alive",
+      alarm:"RACE · 两个线程同时在临界区内", stuck:true
+    },
+    {
+      t: "B 释放了整个结构体",
+      d: "B 走完自己的 mutex_unlock()（锁的内部状态此时早已混乱），然后执行 kfree(s)：结构体连同嵌在里面的互斥锁一起还给了内存分配器。而 A 的解锁代码仍在运行——它接下来要操作的 wait_lock，就躺在这块已释放的内存里。",
+      a:{cur:4,done:[1,2],skip:[3],st:"仍未跑完 mutex_unlock()",cls:"run"},
+      b:{cur:6,done:[1,2,4,5],skip:[3],st:"运行中 · kfree(s) ！",cls:"boom"},
+      c:{cur:1,done:[],skip:[],st:"睡眠 · 等待队列",cls:"sleep"},
+      ref:0, cnt:1, wl:"A 持有", hold:"混乱（已无意义）", mem:"freed",
+      alarm:"UAF · 对象已 kfree()，但 A 的解锁还没结束", stuck:true
+    },
+    {
+      t: "spin_unlock() 打在已释放的内存上",
+      d: "A 恢复运行：wake_up_process() 唤醒了 C，C 也以为自己拿到了锁；随后 A 执行 spin_unlock(&lock->wait_lock)——这条写操作落在第 07 步就已释放的内存上。如果那块内存已被重新分配给别的对象，A 就在破坏无辜者的数据。当年的事故就是这样在毫不相干的地方（kmem_cache_allocate）炸出 oops 的。",
+      a:{cur:4,done:[1,2],skip:[3],st:"运行中 · spin_unlock() → 写已释放内存",cls:"boom"},
+      b:{cur:0,done:[1,2,4,5,6],skip:[3],st:"已完成 · 早已离场",cls:"idle"},
+      c:{cur:1,done:[],skip:[],st:"被唤醒 · 也以为自己持有锁",cls:"boom"},
+      ref:0, cnt:1, wl:"空闲（写的是已释放内存！）", hold:"混乱（三方都认为自己持锁）", mem:"reused",
+      alarm:"CORRUPT · use-after-free：解锁代码破坏了别人的数据", stuck:true
+    },
+    {
+      t: "回看：每一步都对，组合起来是错的",
+      d: "临界区保护了 refcount、减到 0 才释放、释放放在解锁之后——没有一行写错。真正的错误是模式本身：mutex 只保证临界区内部互斥，它保证不了“锁自己”的最后一次访问落在有效内存上。往下看结论：该怎么改，以及 Linus 给出的那条铁律。",
+      a:{cur:0,done:[1,2,4],skip:[3,5,6],st:"done",cls:"idle"},
+      b:{cur:0,done:[1,2,4,5,6],skip:[3],st:"done",cls:"idle"},
+      c:{cur:0,done:[1],skip:[],st:"受害者之一",cls:"idle"},
+      ref:0, cnt:1, wl:"—", hold:"—", mem:"reused",
+      alarm:null, stuck:false
+    }
+  ];
+
+  var laneEls = {
+    A: {code:$("#codeA"), st:$("#stA"), lane:$("#laneA")},
+    B: {code:$("#codeB"), st:$("#stB"), lane:$("#laneB")},
+    C: {code:$("#codeC"), st:$("#stC"), lane:$("#laneC")}
+  };
+  var mem = $("#mem"), memStamp = $("#memStamp"), memHint = $("#memHint"),
+      alarmEl = $("#alarm"), tlFill = $("#tlFill"), track = $("#tlTrack"),
+      nStep = $("#nStep"), nTitle = $("#nTitle"), nDesc = $("#nDesc");
+  var btnPlay = $("#btnPlay");
+
+  /* build ticks */
+  var ticks = [];
+  steps.forEach(function(_, i){
+    var b = document.createElement("button");
+    b.className = "tick";
+    b.textContent = String(i + 1);
+    b.style.left = (i / (steps.length - 1) * 100) + "%";
+    b.setAttribute("data-i", i);
+    b.addEventListener("click", function(){ pause(); render(i); });
+    track.appendChild(b);
+    ticks.push(b);
+  });
+
+  function setLane(key, spec){
+    var L = laneEls[key];
+    $$$$(".cl", L.code).forEach(function(el, idx){
+      var n = idx + 1;
+      el.classList.toggle("active", n === spec.cur);
+      el.classList.toggle("done", (spec.done || []).indexOf(n) !== -1);
+      el.classList.toggle("skip", (spec.skip || []).indexOf(n) !== -1);
+    });
+    L.st.textContent = spec.st;
+    L.st.className = "lane-state " + spec.cls;
+    L.lane.classList.toggle("stuck", false);
+    L.lane.classList.toggle("alert-lane", false);
+  }
+  function flashVal(el){
+    el.classList.remove("chg"); void el.offsetWidth; el.classList.add("chg");
+  }
+
+  var cur = 0;
+  function render(i){
+    cur = i;
+    var s = steps[i];
+    setLane("A", s.a); setLane("B", s.b); setLane("C", s.c);
+
+    /* lane alert highlighting */
+    var alertA = s.stuck && s.a.cls === "run" || s.a.cls === "boom";
+    var alertB = s.b.cls === "boom";
+    var alertC = s.c.cls === "boom";
+    laneEls.A.lane.classList.toggle("alert-lane", !!alertA);
+    laneEls.B.lane.classList.toggle("alert-lane", !!alertB);
+    laneEls.C.lane.classList.toggle("alert-lane", !!alertC);
+    if(s.stuck){
+      if(alertA || s.stuck) laneEls.A.lane.classList.add("stuck");
+      if(s.b.cls === "spin") laneEls.B.lane.classList.add("stuck");
+    }
+
+    /* memory card */
+    var refEl = $("#mRef"), cntEl = $("#mCnt"), wlEl = $("#mWl"), holdEl = $("#mHold");
+    if(refEl.textContent !== String(s.ref)) { refEl.textContent = s.ref; flashVal(refEl); }
+    if(cntEl.textContent !== String(s.cnt)) { cntEl.textContent = s.cnt; flashVal(cntEl); }
+    wlEl.textContent = s.wl;
+    holdEl.textContent = s.hold;
+    mem.classList.toggle("is-freed", s.mem === "freed");
+    mem.classList.toggle("is-reused", s.mem === "reused");
+    memStamp.textContent = s.mem === "freed" ? "FREED" : (s.mem === "reused" ? "REUSED" : "");
+    memHint.textContent = s.mem === "alive" ? "内存状态：alive · 对象有效"
+      : s.mem === "freed" ? "内存状态：FREED · 已归还给 slab 分配器"
+      : "内存状态：REUSED · 可能已分配给另一个对象";
+
+    /* alarm */
+    if(s.alarm){
+      alarmEl.textContent = s.alarm;
+      alarmEl.classList.add("on");
+    } else {
+      alarmEl.classList.remove("on");
+      alarmEl.textContent = "";
+    }
+
+    /* narration + bar */
+    nStep.textContent = (i + 1 < 10 ? "0" : "") + (i + 1) + " / " + (steps.length < 10 ? "0" : "") + steps.length;
+    nTitle.textContent = s.t;
+    nDesc.textContent = s.d;
+    tlFill.style.width = (i / (steps.length - 1) * 100) + "%";
+    ticks.forEach(function(t, k){
+      t.classList.toggle("on", k <= i);
+      t.classList.toggle("cur", k === i);
+    });
+  }
+
+  function go(i){
+    if(i < 0) i = 0;
+    if(i > steps.length - 1) i = steps.length - 1;
+    render(i);
+    if(i === steps.length - 1) pause();
+  }
+
+  var timer = null;
+  function play(){
+    if(timer) return;
+    if(cur >= steps.length - 1) render(0);
+    btnPlay.textContent = "❚❚ 暂停";
+    timer = setInterval(function(){
+      if(cur >= steps.length - 1){ pause(); return; }
+      render(cur + 1);
+    }, 3200);
+  }
+  function pause(){
+    if(timer){ clearInterval(timer); timer = null; }
+    btnPlay.textContent = "▶ 播放";
+  }
+  function toggle(){ if(timer) pause(); else play(); }
+
+  $("#btnPrev").addEventListener("click", function(){ pause(); go(cur - 1); });
+  $("#btnNext").addEventListener("click", function(){ pause(); go(cur + 1); });
+  $("#btnPlay").addEventListener("click", toggle);
+  $("#btnReset").addEventListener("click", function(){ pause(); go(0); });
+
+  document.addEventListener("keydown", function(e){
+    var tag = (e.target.tagName || "").toLowerCase();
+    if(tag === "input" || tag === "textarea") return;
+    if(e.key === "ArrowRight"){ e.preventDefault(); pause(); go(cur + 1); }
+    else if(e.key === "ArrowLeft"){ e.preventDefault(); pause(); go(cur - 1); }
+    else if(e.key === " "){ e.preventDefault(); toggle(); }
+  });
+
+  /* pause when timeline leaves viewport */
+  var tlIO = new IntersectionObserver(function(es){
+    es.forEach(function(e){ if(!e.isIntersecting) pause(); });
+  }, {threshold:0});
+  tlIO.observe($("#sec03"));
+
+  render(0);
+})();
+</script>
+</body>
+</html>
