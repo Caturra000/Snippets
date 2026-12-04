@@ -728,12 +728,12 @@ spin_unlock(&amp;obj_list_lock); <span class="cmt">/* 安全：锁在别处 */</
   });
 
   /* ---------------- SEC 02 : mutex widget ---------------- */
-  var mxCount = ("#mxCount"), mxWl = $("#mxWl"), mxHold = $("#mxHold"),
+  var mxCount = $("#mxCount"), mxWl = $("#mxWl"), mxHold = $("#mxHold"),
       mxNote = $("#mxNote"), spinFlag = $("#spinFlag");
   var mxTimers = [];
   function clearMx(){
     mxTimers.forEach(clearTimeout); mxTimers = [];
-    $$$$(".pl").forEach(function(p){ p.classList.remove("hot"); });
+    $$(".pl").forEach(function(p){ p.classList.remove("hot"); });
     spinFlag.classList.remove("on");
   }
   function later(fn, ms){ mxTimers.push(setTimeout(fn, ms)); }
@@ -797,7 +797,7 @@ spin_unlock(&amp;obj_list_lock); <span class="cmt">/* 安全：锁在别处 */</
   $$("[data-sc]").forEach(function(b){
     b.addEventListener("click", function(){ runScenario(b.getAttribute("data-sc")); });
   });
-  ("#mxReset").addEventListener("click", function(){
+  $("#mxReset").addEventListener("click", function(){
     clearMx();
     setCount(1, "空闲"); setWl("空闲", "保护等待队列"); setHold("—", "无人持锁");
     mxNote.innerHTML = "点上面四个按钮之一，看这套内部状态机如何运转。注意 <b>count 的取值本身就是一个广播信号</b>：1 = 空闲，0 = 被持有，负数 = 被持有且有人在等。而乐观自旋的线程正是靠“盯住 count”来抢锁的。";
@@ -917,7 +917,7 @@ spin_unlock(&amp;obj_list_lock); <span class="cmt">/* 安全：锁在别处 */</
 
   function setLane(key, spec){
     var L = laneEls[key];
-    $$$$(".cl", L.code).forEach(function(el, idx){
+    $$(".cl", L.code).forEach(function(el, idx){
       var n = idx + 1;
       el.classList.toggle("active", n === spec.cur);
       el.classList.toggle("done", (spec.done || []).indexOf(n) !== -1);
