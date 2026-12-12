@@ -1,4 +1,5 @@
 // https://gist.github.com/jemand2001/adb0cd09460bdcc44ca50e346eb7599c
+// -std=c++23
 
 #include <optional>
 #include <utility>
